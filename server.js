@@ -1,56 +1,32 @@
-
 const http = require("http");
-const WebSocket = require("ws");
+const crypto = require("crypto");
+const { WebSocketServer } = require("ws");
 
-const PORT = process.env.PORT || 8080;
-const WS_PATH = "/ws";
+const PORT = process.env.PORT || 10000;
 
-// HTTP server
 const server = http.createServer((req, res) => {
-  if (req.url === "/health") {
-    res.writeHead(200, {
-      "Content-Type": "application/json"
-    });
-
-    return res.end(JSON.stringify({
-      status: "ok",
-      server: "relay-server",
-      websocket: "/ws",
-      clients: wss.clients.size
-    }));
-  }
-
-  res.writeHead(200, {
-    "Content-Type": "text/plain"
-  });
-
-  res.end("Relay Server is running");
-});
-
-// WebSocket server
-const wss = new WebSocket.Server({
-  noServer: true,
-  maxPayload: 1024 * 1024
-});
-
-// Explicit WebSocket upgrade handling
-server.on("upgrade", (req, socket, head) => {
-  let pathname;
-
-  try {
-    pathname = new URL(
-      req.url,
-      `http://${req.headers.host || "localhost"}`
-    ).pathname;
-  } catch (error) {
-    socket.destroy();
+  if (req.url === "/health" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        status: "ok",
+        service: "relay-server",
+        timestamp: Date.now(),
+      })
+    );
     return;
   }
 
-  if (pathname !== WS_PATH) {
-    socket.write(
-      "HTTP/1.1 404 Not Found\r\n\r\n"
-    );
+  res.writeHead(404, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ error: "Not found" }));
+});
+
+const wss = new WebSocketServer({ noServer: true });
+
+server.on("upgrade", (req, socket, head) => {
+  const pathname = (req.url || "").split("?")[0];
+
+  if (pathname !== "/ws") {
     socket.destroy();
     return;
   }
@@ -60,72 +36,68 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-// Client connection
 wss.on("connection", (ws) => {
-  console.log("WebSocket client connected");
+  const challenge = crypto.randomBytes(16).toString("hex");
+  let verified = false;
 
-  ws.isAlive = true;
+  // কানেক্ট হওয়ার সাথে সাথে Relay challenge পাঠানো হচ্ছে
+  ws.send(
+    JSON.stringify({
+      type: "challenge",
+      challenge,
+    })
+  );
 
-  ws.on("pong", () => {
-    ws.isAlive = true;
-  });
-
-  ws.on("message", (message, isBinary) => {
-    // Broadcast to connected clients
-    wss.clients.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(message, {
-          binary: isBinary
-        });
-      }
-    });
-  });
-
-  ws.on("close", () => {
-    console.log("WebSocket client disconnected");
-  });
-
-  ws.on("error", (error) => {
-    console.error("WebSocket error:", error.message);
-  });
-});
-
-// Check inactive connections
-const heartbeat = setInterval(() => {
-  wss.clients.forEach((client) => {
-    if (!client.isAlive) {
-      return client.terminate();
+  ws.on("message", (rawData) => {
+    let msg;
+    try {
+      msg = JSON.parse(rawData.toString());
+    } catch {
+      ws.send(JSON.stringify({ type: "error", message: "Invalid JSON" }));
+      return;
     }
 
-    client.isAlive = false;
-    client.ping();
-  });
-}, 30000);
+    if (msg.type === "challenge_response") {
+      if (msg.challenge === challenge) {
+        verified = true;
+        ws.send(
+          JSON.stringify({
+            type: "challenge_ok",
+            status: "authenticated",
+          })
+        );
+      } else {
+        ws.send(
+          JSON.stringify({
+            type: "challenge_failed",
+            message: "Challenge mismatch",
+          })
+        );
+        ws.close(4001, "Challenge failed");
+      }
+      return;
+    }
 
-wss.on("close", () => {
-  clearInterval(heartbeat);
+    if (!verified) {
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          message: "Complete relay challenge first",
+        })
+      );
+      return;
+    }
+
+    // ভেরিফাইড ক্লায়েন্টের পরবর্তী মেসেজ হ্যান্ডলিং
+    ws.send(
+      JSON.stringify({
+        type: "ack",
+        received: msg.type || "message",
+      })
+    );
+  });
 });
 
-// Start server
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Relay Server running on port ${PORT}`);
-  console.log(`WebSocket endpoint: ${WS_PATH}`);
+server.listen(PORT, () => {
+  console.log(`Relay server running on port ${PORT}`);
 });
-
-// Graceful shutdown
-function shutdown() {
-  clearInterval(heartbeat);
-
-  wss.clients.forEach((client) => {
-    client.close(1001, "Server shutting down");
-  });
-
-  server.close(() => {
-    process.exit(0);
-  });
-
-  setTimeout(() => process.exit(1), 10000).unref();
-}
-
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
