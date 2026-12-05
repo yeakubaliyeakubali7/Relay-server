@@ -1,16 +1,13 @@
 
-  "name": "remote-wifi-relay-server",
-  "version": "1.0.0",
-  "description": "WebSocket relay server for Remote WiFi Connect",
-  "type": "module",
-  "main": "relay-server/server.mjs",
+{
+  "name": "remote-wifi-relay",
+  "version": "2.0.0",
+  "main": "server.js",
   "scripts": {
-    "start": "node relay-server/server.mjs"
-  },
-  "engines": {
-    "node": ">=18.0.0"
+    "start": "node server.js"
   },
   "dependencies": {
+    "express": "^4.21.2",
     "ws": "^8.18.0"
   }
 }
