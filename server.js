@@ -1,4 +1,3 @@
-
 const express = require("express");
 const http = require("http");
 const WebSocket = require("ws");
@@ -8,18 +7,20 @@ const app = express();
 const server = http.createServer(app);
 
 const PORT = process.env.PORT || 3000;
-const WS_PATH = "/ws";
-
-// Store connected devices
 const devices = new Map();
 
 app.get("/", (req, res) => {
-  res.status(200).send("Remote WiFi Connect Relay Server Running");
+  res.json({
+    status: "ok",
+    service: "Remote WiFi Connect Relay Server"
+  });
 });
 
+// Health check - App compatibility
 app.get("/health", (req, res) => {
-  res.json({
-    status: "online",
+  res.status(200).json({
+    status: "ok",
+    service: "relay-server",
     connectedDevices: devices.size,
     uptime: process.uptime()
   });
@@ -27,30 +28,27 @@ app.get("/health", (req, res) => {
 
 const wss = new WebSocket.Server({
   server,
-  path: WS_PATH,
+  path: "/ws",
   maxPayload: 1024 * 1024
 });
 
-wss.on("connection", (ws, req) => {
-  const connectionId = crypto.randomUUID();
-
-  ws.id = connectionId;
+wss.on("connection", (ws) => {
+  ws.id = crypto.randomUUID();
   ws.deviceId = null;
   ws.isAlive = true;
 
-  console.log("New connection:", connectionId);
+  console.log("WebSocket connected:", ws.id);
 
   ws.on("pong", () => {
     ws.isAlive = true;
   });
 
-  ws.on("message", (rawData) => {
+  ws.on("message", (raw) => {
     try {
-      const message = JSON.parse(rawData.toString());
+      const msg = JSON.parse(raw.toString());
 
-      // Register device
-      if (message.type === "register") {
-        const deviceId = String(message.deviceId || "").trim();
+      if (msg.type === "register") {
+        const deviceId = String(msg.deviceId || "").trim();
 
         if (!deviceId || deviceId.length > 128) {
           ws.send(JSON.stringify({
@@ -58,6 +56,12 @@ wss.on("connection", (ws, req) => {
             message: "Invalid device ID"
           }));
           return;
+        }
+
+        if (ws.deviceId) {
+          const old = devices.get(ws.deviceId);
+          old?.delete(ws);
+          if (old?.size === 0) devices.delete(ws.deviceId);
         }
 
         ws.deviceId = deviceId;
@@ -70,25 +74,23 @@ wss.on("connection", (ws, req) => {
 
         ws.send(JSON.stringify({
           type: "registered",
-          deviceId,
-          connectionId
+          status: "ok",
+          deviceId
         }));
 
-        console.log("Device registered:", deviceId);
         return;
       }
 
-      // Forward messages
-      if (message.type === "relay") {
+      if (msg.type === "relay") {
         if (!ws.deviceId) {
           ws.send(JSON.stringify({
             type: "error",
-            message: "Register device first"
+            message: "Register first"
           }));
           return;
         }
 
-        const targetId = String(message.targetId || "");
+        const targetId = String(msg.targetId || "");
         const targets = devices.get(targetId);
 
         if (!targets || targets.size === 0) {
@@ -102,13 +104,16 @@ wss.on("connection", (ws, req) => {
         const payload = JSON.stringify({
           type: "relay",
           from: ws.deviceId,
-          data: message.data
+          data: msg.data
         });
 
         let delivered = 0;
 
         for (const target of targets) {
-          if (target !== ws && target.readyState === WebSocket.OPEN) {
+          if (
+            target !== ws &&
+            target.readyState === WebSocket.OPEN
+          ) {
             target.send(payload);
             delivered++;
           }
@@ -122,8 +127,7 @@ wss.on("connection", (ws, req) => {
         return;
       }
 
-      // Keep alive
-      if (message.type === "ping") {
+      if (msg.type === "ping") {
         ws.send(JSON.stringify({ type: "pong" }));
       }
 
@@ -133,7 +137,7 @@ wss.on("connection", (ws, req) => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({
           type: "error",
-          message: "Invalid message format"
+          message: "Invalid JSON"
         }));
       }
     }
@@ -149,7 +153,7 @@ wss.on("connection", (ws, req) => {
       }
     }
 
-    console.log("Disconnected:", connectionId);
+    console.log("Disconnected:", ws.id);
   });
 
   ws.on("error", (error) => {
@@ -157,12 +161,11 @@ wss.on("connection", (ws, req) => {
   });
 });
 
-// Heartbeat
+// WebSocket heartbeat
 const heartbeat = setInterval(() => {
   wss.clients.forEach((ws) => {
     if (!ws.isAlive) {
-      ws.terminate();
-      return;
+      return ws.terminate();
     }
 
     ws.isAlive = false;
@@ -171,20 +174,17 @@ const heartbeat = setInterval(() => {
 }, 30000);
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`Relay server running on port ${PORT}`);
-  console.log(`WebSocket endpoint: /ws`);
+  console.log("Relay Server Started");
+  console.log("Port:", PORT);
+  console.log("WebSocket: /ws");
+  console.log("Health: /health");
 });
 
-server.on("close", () => {
+function shutdown() {
   clearInterval(heartbeat);
-});
+  wss.close();
+  server.close(() => process.exit(0));
+}
 
-process.on("SIGTERM", () => {
-  console.log("Server shutting down...");
-  server.close();
-});
-
-process.on("SIGINT", () => {
-  console.log("Server shutting down...");
-  server.close();
-});
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
