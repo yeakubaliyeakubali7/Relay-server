@@ -1,0 +1,6 @@
+{
+"name": "relay-server",
+"scripts": {
+"start": "node server.js"
+}
+}
