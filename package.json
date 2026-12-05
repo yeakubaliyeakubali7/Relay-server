@@ -1,11 +1,18 @@
 
 {
-"name": "relay-server",
-"scripts": {
-"start": "node server.js"
-},
-"dependencies": {
-"ws": "*"
-}
+  "name": "relay-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remote WiFi Connect WebSocket Relay Server",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
 }
 
