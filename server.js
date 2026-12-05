@@ -1,103 +1,190 @@
+
+const express = require("express");
 const http = require("http");
+const WebSocket = require("ws");
 const crypto = require("crypto");
-const { WebSocketServer } = require("ws");
 
-const PORT = process.env.PORT || 10000;
+const app = express();
+const server = http.createServer(app);
 
-const server = http.createServer((req, res) => {
-  if (req.url === "/health" && req.method === "GET") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        status: "ok",
-        service: "relay-server",
-        timestamp: Date.now(),
-      })
-    );
-    return;
-  }
+const PORT = process.env.PORT || 3000;
+const WS_PATH = "/ws";
 
-  res.writeHead(404, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ error: "Not found" }));
+// Store connected devices
+const devices = new Map();
+
+app.get("/", (req, res) => {
+  res.status(200).send("Remote WiFi Connect Relay Server Running");
 });
 
-const wss = new WebSocketServer({ noServer: true });
-
-server.on("upgrade", (req, socket, head) => {
-  const pathname = (req.url || "").split("?")[0];
-
-  if (pathname !== "/ws") {
-    socket.destroy();
-    return;
-  }
-
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit("connection", ws, req);
+app.get("/health", (req, res) => {
+  res.json({
+    status: "online",
+    connectedDevices: devices.size,
+    uptime: process.uptime()
   });
 });
 
-wss.on("connection", (ws) => {
-  const challenge = crypto.randomBytes(16).toString("hex");
-  let verified = false;
+const wss = new WebSocket.Server({
+  server,
+  path: WS_PATH,
+  maxPayload: 1024 * 1024
+});
 
-  // কানেক্ট হওয়ার সাথে সাথে Relay challenge পাঠানো হচ্ছে
-  ws.send(
-    JSON.stringify({
-      type: "challenge",
-      challenge,
-    })
-  );
+wss.on("connection", (ws, req) => {
+  const connectionId = crypto.randomUUID();
+
+  ws.id = connectionId;
+  ws.deviceId = null;
+  ws.isAlive = true;
+
+  console.log("New connection:", connectionId);
+
+  ws.on("pong", () => {
+    ws.isAlive = true;
+  });
 
   ws.on("message", (rawData) => {
-    let msg;
     try {
-      msg = JSON.parse(rawData.toString());
-    } catch {
-      ws.send(JSON.stringify({ type: "error", message: "Invalid JSON" }));
-      return;
-    }
+      const message = JSON.parse(rawData.toString());
 
-    if (msg.type === "challenge_response") {
-      if (msg.challenge === challenge) {
-        verified = true;
-        ws.send(
-          JSON.stringify({
-            type: "challenge_ok",
-            status: "authenticated",
-          })
-        );
-      } else {
-        ws.send(
-          JSON.stringify({
-            type: "challenge_failed",
-            message: "Challenge mismatch",
-          })
-        );
-        ws.close(4001, "Challenge failed");
+      // Register device
+      if (message.type === "register") {
+        const deviceId = String(message.deviceId || "").trim();
+
+        if (!deviceId || deviceId.length > 128) {
+          ws.send(JSON.stringify({
+            type: "error",
+            message: "Invalid device ID"
+          }));
+          return;
+        }
+
+        ws.deviceId = deviceId;
+
+        if (!devices.has(deviceId)) {
+          devices.set(deviceId, new Set());
+        }
+
+        devices.get(deviceId).add(ws);
+
+        ws.send(JSON.stringify({
+          type: "registered",
+          deviceId,
+          connectionId
+        }));
+
+        console.log("Device registered:", deviceId);
+        return;
       }
-      return;
-    }
 
-    if (!verified) {
-      ws.send(
-        JSON.stringify({
+      // Forward messages
+      if (message.type === "relay") {
+        if (!ws.deviceId) {
+          ws.send(JSON.stringify({
+            type: "error",
+            message: "Register device first"
+          }));
+          return;
+        }
+
+        const targetId = String(message.targetId || "");
+        const targets = devices.get(targetId);
+
+        if (!targets || targets.size === 0) {
+          ws.send(JSON.stringify({
+            type: "error",
+            message: "Target device offline"
+          }));
+          return;
+        }
+
+        const payload = JSON.stringify({
+          type: "relay",
+          from: ws.deviceId,
+          data: message.data
+        });
+
+        let delivered = 0;
+
+        for (const target of targets) {
+          if (target !== ws && target.readyState === WebSocket.OPEN) {
+            target.send(payload);
+            delivered++;
+          }
+        }
+
+        ws.send(JSON.stringify({
+          type: "relay_status",
+          delivered
+        }));
+
+        return;
+      }
+
+      // Keep alive
+      if (message.type === "ping") {
+        ws.send(JSON.stringify({ type: "pong" }));
+      }
+
+    } catch (error) {
+      console.error("Message error:", error.message);
+
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
           type: "error",
-          message: "Complete relay challenge first",
-        })
-      );
-      return;
+          message: "Invalid message format"
+        }));
+      }
+    }
+  });
+
+  ws.on("close", () => {
+    if (ws.deviceId && devices.has(ws.deviceId)) {
+      const connections = devices.get(ws.deviceId);
+      connections.delete(ws);
+
+      if (connections.size === 0) {
+        devices.delete(ws.deviceId);
+      }
     }
 
-    // ভেরিফাইড ক্লায়েন্টের পরবর্তী মেসেজ হ্যান্ডলিং
-    ws.send(
-      JSON.stringify({
-        type: "ack",
-        received: msg.type || "message",
-      })
-    );
+    console.log("Disconnected:", connectionId);
+  });
+
+  ws.on("error", (error) => {
+    console.error("WebSocket error:", error.message);
   });
 });
 
-server.listen(PORT, () => {
+// Heartbeat
+const heartbeat = setInterval(() => {
+  wss.clients.forEach((ws) => {
+    if (!ws.isAlive) {
+      ws.terminate();
+      return;
+    }
+
+    ws.isAlive = false;
+    ws.ping();
+  });
+}, 30000);
+
+server.listen(PORT, "0.0.0.0", () => {
   console.log(`Relay server running on port ${PORT}`);
+  console.log(`WebSocket endpoint: /ws`);
+});
+
+server.on("close", () => {
+  clearInterval(heartbeat);
+});
+
+process.on("SIGTERM", () => {
+  console.log("Server shutting down...");
+  server.close();
+});
+
+process.on("SIGINT", () => {
+  console.log("Server shutting down...");
+  server.close();
 });
