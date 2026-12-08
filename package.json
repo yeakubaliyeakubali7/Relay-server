@@ -1,16 +1,16 @@
 {
-  "name": "remote-wifi-connect-relay",
-  "version": "2.0.0",
-  "description": "Remote WiFi Connect CGNAT Relay Server",
+  "name": "homelink-vpn-relay",
+  "version": "1.0.0",
+  "description": "Zero-knowledge Node.js WebSocket signaling and encrypted binary tunnel relay for HomeLink VPN (CGNAT bypass).",
   "main": "server.js",
+  "type": "commonjs",
   "scripts": {
     "start": "node server.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18.0.0"
   },
   "dependencies": {
-    "express": "^4.21.2",
     "ws": "^8.18.0"
   }
 }
